@@ -101,6 +101,7 @@ table.log .num{text-align:right;white-space:nowrap}
   <button role="tab" data-tab="pick" aria-selected="true">결제 추천</button>
   <button role="tab" data-tab="cards" aria-selected="false">내 카드</button>
   <button role="tab" data-tab="log" aria-selected="false">이번 달 기록</button>
+  <span id="syncstat" class="note" style="margin:0 0 0 auto;align-self:center;white-space:nowrap"></span>
 </nav>
 
 <main class="band"><div class="wrap">
@@ -127,7 +128,14 @@ table.log .num{text-align:right;white-space:nowrap}
   <div class="row" style="justify-content:space-between;margin-bottom:14px"><h2 style="margin:0">내 결제수단</h2><button class="btn acc" id="addcard">+ 결제수단 추가</button></div>
   <p class="note" id="samplenote" style="margin-top:-6px">처음 들어 있는 다섯 개는 예시입니다. 실제로 쓰는 카드의 혜택표를 보고 고치거나 지워 주세요.</p>
   <div class="cardlist" id="cardlist"></div>
-  <details style="margin-top:24px"><summary style="cursor:pointer;font-weight:700">백업 · 다른 기기로 옮기기</summary>
+  <details style="margin-top:24px" id="syncbox"><summary style="cursor:pointer;font-weight:700">구글 시트 자동 연동</summary>
+    <p class="note">앱스크립트 웹 앱 주소와 코드에 적은 비밀번호를 넣으면, 카드와 결제 기록이 내 구글 시트에 저장되어 PC와 휴대폰이 같은 내용을 봅니다. 주소와 비밀번호는 이 기기에만 저장되고 GitHub에는 올라가지 않아요.</p>
+    <div class="f2"><div><label for="s-url">웹 앱 주소</label><input id="s-url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>
+    <div><label for="s-tok">비밀번호</label><input id="s-tok" type="password" autocomplete="off"></div></div>
+    <div class="row" style="margin-top:10px"><button class="btn sm" id="s-on">연결하고 불러오기</button><button class="btn ghost sm" id="s-push">이 기기 내용을 시트에 덮어쓰기</button><button class="btn ghost sm" id="s-off">연결 해제</button></div>
+    <p class="note" id="syncmsg"></p>
+  </details>
+  <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:700">백업 · 다른 기기로 옮기기</summary>
     <p class="note">아래 내용을 복사해 두었다가 다른 기기에서 붙여 넣고 ‘불러오기’를 누르세요. 데이터는 이 브라우저에만 저장됩니다.</p>
     <textarea id="backup" rows="6"></textarea>
     <div class="row" style="margin-top:8px"><button class="btn ghost sm" id="copybk">복사</button><button class="btn ghost sm" id="loadbk">불러오기</button><span class="note" id="bkmsg" style="margin:0"></span></div>
@@ -195,7 +203,40 @@ const SAMPLE=()=>({sample:true,log:[],cards:[
 let S;
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S||!Array.isArray(S.cards))S=SAMPLE();
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const saveLocal=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const save=()=>{S.updated=Date.now();saveLocal();schedulePush()};
+
+/* 구글 시트 동기화 */
+const SKEY='paypick.sync';
+let SYNC={url:'',token:''};
+try{SYNC={...SYNC,...JSON.parse(localStorage.getItem(SKEY)||'{}')}}catch(e){}
+let pushTimer=null;
+const setSync=(t,bad)=>{const el=document.getElementById('syncstat');if(el){el.textContent=t;el.style.color=bad?'var(--acc)':''}const m=document.getElementById('syncmsg');if(m)m.textContent=t};
+const hhmm=()=>{const d=new Date();return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
+async function callSheet(action,data){
+  const r=await fetch(SYNC.url,{method:'POST',body:JSON.stringify({token:SYNC.token,action,data})});
+  const j=await r.json();
+  if(!j.ok)throw new Error(j.error==='auth'?'비밀번호가 맞지 않아요':'시트 응답 오류');
+  return j;
+}
+function schedulePush(){if(!SYNC.url)return;clearTimeout(pushTimer);setSync('저장 대기…');pushTimer=setTimeout(push,800)}
+async function push(){
+  if(!SYNC.url)return;
+  try{await callSheet('save',{cards:S.cards,log:S.log,updated:S.updated||Date.now()});S.dirty=false;saveLocal();setSync('시트에 저장됨 · '+hhmm())}
+  catch(e){S.dirty=true;saveLocal();setSync('시트 저장 실패 — 다음에 다시 시도해요',true)}
+}
+async function pull(){
+  if(!SYNC.url){setSync('');return}
+  setSync('시트에서 불러오는 중…');
+  try{
+    const j=await callSheet('load');const d=j.data;
+    if(d&&Array.isArray(d.cards)&&(S.sample||!S.dirty||(d.updated||0)>(S.updated||0))){
+      S.cards=d.cards;S.log=Array.isArray(d.log)?d.log:[];S.updated=d.updated||Date.now();S.sample=false;S.dirty=false;saveLocal();
+      setSync('시트와 맞춤 · '+hhmm());
+    }else{await push()}
+    refreshAll();
+  }catch(e){setSync('시트 연결 실패: '+(e.message||'네트워크 오류'),true)}
+}
 
 /* 업종 판별 */
 const BR=[...BRANDS].sort((a,b)=>norm(b[0]).length-norm(a[0]).length);
@@ -399,8 +440,18 @@ document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()
   ['pick','cards','log'].forEach(t=>$('#v-'+t).hidden=t!==b.dataset.tab);
   if(b.dataset.tab==='cards')renderCards();if(b.dataset.tab==='log')renderLog();if(b.dataset.tab==='pick')render();
 }));
+function refreshAll(){renderCards();render();if(!$('#v-log').hidden)renderLog()}
+$('#s-url').value=SYNC.url;$('#s-tok').value=SYNC.token;
+$('#s-on').onclick=()=>{const url=$('#s-url').value.trim(),token=$('#s-tok').value;
+  if(!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)){setSync('주소는 https://script.google.com/macros/s/…/exec 형식이어야 해요',true);return}
+  if(!token){setSync('비밀번호를 넣어 주세요',true);return}
+  SYNC={url,token};try{localStorage.setItem(SKEY,JSON.stringify(SYNC))}catch(e){}pull()};
+$('#s-push').onclick=()=>{if(!SYNC.url){setSync('먼저 연결해 주세요',true);return}S.updated=Date.now();S.sample=false;push()};
+$('#s-off').onclick=()=>{SYNC={url:'',token:''};try{localStorage.removeItem(SKEY)}catch(e){}$('#s-url').value='';$('#s-tok').value='';setSync('연결을 해제했어요. 이제 이 기기에만 저장돼요.')};
 $('#store').value='스타벅스';onStore();
 renderCards();
+pull();
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&SYNC.url)(S.dirty?push():pull())});
 }
 </script>
 </body>
